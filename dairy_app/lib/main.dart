@@ -775,20 +775,40 @@ class _HomePageState extends State<HomePage> {
     final category = '${c['category'] ?? 'cow'}';
     double v(String k) => (c[k] as num).toDouble();
 
-    Widget slot(String label, double litres) {
+    final nowHour = DateTime.now().hour;
+    Widget slot(String label, double litres, {bool missed = false}) {
       final done = litres > 0;
       return Expanded(
         child: Container(
           margin: const EdgeInsets.symmetric(horizontal: 2),
           padding: const EdgeInsets.symmetric(vertical: 6),
           decoration: BoxDecoration(
-            color: done ? Colors.green.shade100 : Colors.grey.shade200,
+            color: done
+                ? Colors.green.shade100
+                : missed
+                    ? Colors.red.shade50
+                    : Colors.grey.shade200,
+            border: missed && !done ? Border.all(color: Colors.red.shade300) : null,
             borderRadius: BorderRadius.circular(8),
           ),
           child: Column(children: [
-            Text(label, style: const TextStyle(fontSize: 12)),
-            Text(done ? '${litres.toStringAsFixed(1)} L' : '-',
-                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            Text(label,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: missed && !done ? Colors.red.shade800 : null,
+                )),
+            Text(
+              done
+                  ? '${litres.toStringAsFixed(1)} L'
+                  : missed
+                      ? 'missed'
+                      : '-',
+              style: TextStyle(
+                fontSize: missed && !done ? 14 : 16,
+                fontWeight: FontWeight.bold,
+                color: missed && !done ? Colors.red.shade800 : null,
+              ),
+            ),
           ]),
         ),
       );
@@ -818,8 +838,8 @@ class _HomePageState extends State<HomePage> {
           if (givesMilk(category)) ...[
           const SizedBox(height: 10),
           Row(children: [
-            slot('Morning', v('morning')),
-            slot('Midday', v('midday')),
+            slot('Morning', v('morning'), missed: nowHour >= 10),
+            slot('Midday', v('midday'), missed: nowHour >= 15),
             slot('Evening', v('evening')),
           ]),
           const SizedBox(height: 10),
