@@ -196,7 +196,7 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> load() async {
     final rows = await db.rawQuery('''
-      SELECT c.id, c.name, c.tag, c.category,
+      SELECT c.id, c.name, c.tag, c.category, c.birth_date, c.calving_date,
         COALESCE(SUM(m.litres), 0) AS today,
         COALESCE(SUM(CASE WHEN m.session = 'morning' THEN m.litres END), 0) AS morning,
         COALESCE(SUM(CASE WHEN m.session = 'midday' THEN m.litres END), 0) AS midday,
@@ -229,21 +229,60 @@ class _HomePageState extends State<HomePage> {
     final name = TextEditingController();
     final tag = TextEditingController();
     String category = 'cow';
+    String? birthDate;
+    String? calvingDate;
+    Future<String?> pickDate(BuildContext ctx, String? current) async {
+      final now = DateTime.now();
+      final initial = current != null ? DateTime.tryParse(current) ?? now : now;
+      final d = await showDatePicker(
+        context: ctx,
+        initialDate: initial,
+        firstDate: DateTime(now.year - 20),
+        lastDate: now,
+      );
+      return d?.toIso8601String().substring(0, 10);
+    }
+
     final ok = await showDialog<bool>(
       context: context,
       builder: (_) => StatefulBuilder(
         builder: (context, setS) => AlertDialog(
           title: const Text('Add animal'),
-          content: Column(mainAxisSize: MainAxisSize.min, children: [
-            TextField(controller: name, decoration: const InputDecoration(labelText: 'Name')),
-            TextField(controller: tag, decoration: const InputDecoration(labelText: 'Tag number')),
-            DropdownButtonFormField<String>(
-              initialValue: category,
-              decoration: const InputDecoration(labelText: 'Category'),
-              items: [for (final c in categories) DropdownMenuItem(value: c, child: Text(categoryLabel(c)))],
-              onChanged: (v) => setS(() => category = v!),
-            ),
-          ]),
+          content: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              TextField(controller: name, decoration: const InputDecoration(labelText: 'Name')),
+              TextField(controller: tag, decoration: const InputDecoration(labelText: 'Tag number')),
+              DropdownButtonFormField<String>(
+                initialValue: category,
+                decoration: const InputDecoration(labelText: 'Category'),
+                items: [for (final c in categories) DropdownMenuItem(value: c, child: Text(categoryLabel(c)))],
+                onChanged: (v) => setS(() {
+                  category = v!;
+                  if (!hasCalving(category)) calvingDate = null;
+                }),
+              ),
+              const SizedBox(height: 8),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(birthDate == null ? 'Birth date (optional)' : 'Birth: $birthDate'),
+                trailing: const Icon(Icons.calendar_today, size: 18),
+                onTap: () async {
+                  final picked = await pickDate(context, birthDate);
+                  if (picked != null) setS(() => birthDate = picked);
+                },
+              ),
+              if (hasCalving(category))
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(calvingDate == null ? 'Last calving date (optional)' : 'Calved: $calvingDate'),
+                  trailing: const Icon(Icons.calendar_today, size: 18),
+                  onTap: () async {
+                    final picked = await pickDate(context, calvingDate);
+                    if (picked != null) setS(() => calvingDate = picked);
+                  },
+                ),
+            ]),
+          ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
             FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Save')),
@@ -257,6 +296,8 @@ class _HomePageState extends State<HomePage> {
         'name': name.text.trim(),
         'tag': tag.text.trim(),
         'category': category,
+        'birth_date': birthDate,
+        'calving_date': hasCalving(category) ? calvingDate : null,
         'updated_at': nowMs(),
         'synced': 0,
       });
@@ -768,6 +809,19 @@ class _HomePageState extends State<HomePage> {
     syncNow(silent: true);
   }
 
+  DateTime? nextHeatDate(String? calvingIso) {
+    if (calvingIso == null || calvingIso.isEmpty) return null;
+    final calved = DateTime.tryParse(calvingIso);
+    if (calved == null) return null;
+    final now = DateTime.now();
+    final todayDate = DateTime(now.year, now.month, now.day);
+    var heat = DateTime(calved.year, calved.month, calved.day).add(const Duration(days: 42));
+    while (heat.isBefore(todayDate)) {
+      heat = heat.add(const Duration(days: 21));
+    }
+    return heat;
+  }
+
   Widget cowCard(Map<String, Object?> c) {
     final id = '${c['id']}';
     final name = '${c['name']}';
@@ -827,6 +881,21 @@ class _HomePageState extends State<HomePage> {
                 Text(name, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
                 if (tag.isNotEmpty) Text('Tag $tag', style: const TextStyle(fontSize: 14)),
                 Text(categoryLabel(category), style: const TextStyle(fontSize: 14, color: Colors.black54)),
+                Builder(builder: (_) {
+                  if (!hasCalving(category)) return const SizedBox.shrink();
+                  final heat = nextHeatDate(c['calving_date'] as String?);
+                  if (heat == null) return const SizedBox.shrink();
+                  final now = DateTime.now();
+                  final diff = heat.difference(DateTime(now.year, now.month, now.day)).inDays;
+                  if (diff > 2) return const SizedBox.shrink();
+                  final msg = diff == 0
+                      ? '🔥 In heat today!'
+                      : '🔥 Heat expected in $diff day${diff == 1 ? '' : 's'}';
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(msg, style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.deepOrange.shade700)),
+                  );
+                }),
               ]),
             ),
             IconButton(
@@ -1404,6 +1473,32 @@ Future<void> scheduleReminders() async {
         title: 'Dairy App',
         body: 'Time to record the ${slot.session} milk',
         matchDateTimeComponents: DateTimeComponents.time,
+      );
+    }
+    final calvedCows = await db.query(
+      'cows',
+      columns: ['name', 'calving_date'],
+      where: "deleted = 0 AND category = 'cow' AND calving_date IS NOT NULL AND calving_date != ''",
+    );
+    for (var i = 0; i < calvedCows.length; i++) {
+      final calved = DateTime.tryParse('${calvedCows[i]['calving_date']}');
+      if (calved == null) continue;
+      final todayDate = DateTime(now.year, now.month, now.day);
+      var heat = DateTime(calved.year, calved.month, calved.day).add(const Duration(days: 42));
+      while (heat.isBefore(todayDate)) {
+        heat = heat.add(const Duration(days: 21));
+      }
+      var heatWhen = tz.TZDateTime(tz.local, heat.year, heat.month, heat.day, 7);
+      if (!heatWhen.isAfter(now)) {
+        heatWhen = heatWhen.add(const Duration(days: 21));
+      }
+      await notifier.zonedSchedule(
+        id: 100 + i,
+        scheduledDate: heatWhen,
+        notificationDetails: reminderDetails,
+        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+        title: 'Dairy App — Heat Alert',
+        body: '${calvedCows[i]['name']} is expected in heat today. Watch for signs!',
       );
     }
   } catch (_) {}
