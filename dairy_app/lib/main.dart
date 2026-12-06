@@ -30,7 +30,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   db = await openDatabase(
     p.join(await getDatabasesPath(), 'dairy_v2.db'),
-    version: 5,
+    version: 6,
     onCreate: (d, v) async {
       // id is a UUID made on the phone; synced: 0 = pending, 1 = on server.
       await d.execute('''
@@ -44,6 +44,7 @@ Future<void> main() async {
           category TEXT NOT NULL DEFAULT 'cow',
           birth_date TEXT NOT NULL DEFAULT '',
           calving_date TEXT NOT NULL DEFAULT '',
+          last_heat_date TEXT NOT NULL DEFAULT '',
           deleted INTEGER NOT NULL DEFAULT 0
         )''');
       await d.execute('''
@@ -62,6 +63,7 @@ Future<void> main() async {
       await d.execute('CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)');
       await d.execute('CREATE TABLE milk_use(id TEXT PRIMARY KEY, date TEXT NOT NULL, kind TEXT NOT NULL, litres REAL NOT NULL, price_per_litre REAL, updated_at INTEGER NOT NULL, synced INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0)');
       await d.execute('CREATE INDEX idx_use_synced ON milk_use(synced)');
+      await d.execute('CREATE TABLE vaccinations(id TEXT PRIMARY KEY, cow_id TEXT NOT NULL, vaccine TEXT NOT NULL, due_date TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, synced INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0)');
     },
     onUpgrade: (d, oldV, newV) async {
       if (oldV < 2) {
@@ -79,6 +81,10 @@ Future<void> main() async {
         await d.execute("ALTER TABLE cows ADD COLUMN category TEXT NOT NULL DEFAULT 'cow'");
         await d.execute("ALTER TABLE cows ADD COLUMN birth_date TEXT NOT NULL DEFAULT ''");
         await d.execute("ALTER TABLE cows ADD COLUMN calving_date TEXT NOT NULL DEFAULT ''");
+      }
+      if (oldV < 6) {
+        await d.execute("ALTER TABLE cows ADD COLUMN last_heat_date TEXT NOT NULL DEFAULT ''");
+        await d.execute('CREATE TABLE vaccinations(id TEXT PRIMARY KEY, cow_id TEXT NOT NULL, vaccine TEXT NOT NULL, due_date TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, synced INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0)');
       }
     },
   );
@@ -196,7 +202,7 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> load() async {
     final rows = await db.rawQuery('''
-      SELECT c.id, c.name, c.tag, c.category, c.birth_date, c.calving_date,
+      SELECT c.id, c.name, c.tag, c.category, c.birth_date, c.calving_date, c.last_heat_date,
         COALESCE(SUM(m.litres), 0) AS today,
         COALESCE(SUM(CASE WHEN m.session = 'morning' THEN m.litres END), 0) AS morning,
         COALESCE(SUM(CASE WHEN m.session = 'midday' THEN m.litres END), 0) AS midday,
@@ -409,11 +415,22 @@ class _HomePageState extends State<HomePage> {
     syncNow(silent: true);
   }
 
-  Future<void> cowMenu(String id, String name, String tag) async {
+  Future<void> cowMenu(String id, String name, String tag, String category) async {
     final choice = await showModalBottomSheet<String>(
       context: context,
       builder: (_) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (hasCalving(category))
+            ListTile(
+              leading: const Icon(Icons.local_fire_department, color: Colors.deepOrange),
+              title: Text('Record heat for $name'),
+              onTap: () => Navigator.pop(context, 'heat'),
+            ),
+          ListTile(
+            leading: const Icon(Icons.vaccines, color: Colors.teal),
+            title: Text('Vaccinations ($name)'),
+            onTap: () => Navigator.pop(context, 'vax'),
+          ),
           ListTile(
             leading: const Icon(Icons.edit),
             title: Text('Edit $name'),
@@ -428,8 +445,79 @@ class _HomePageState extends State<HomePage> {
       ),
     );
     if (!mounted) return;
+    if (choice == 'heat') {
+      final d = await showDatePicker(context: context, initialDate: DateTime.now(), firstDate: DateTime.now().subtract(const Duration(days: 60)), lastDate: DateTime.now());
+      if (d != null) {
+        await db.update('cows', {'last_heat_date': d.toIso8601String().substring(0, 10), 'updated_at': nowMs(), 'synced': 0}, where: 'id = ?', whereArgs: [id]);
+        await load();
+      }
+    }
+    if (choice == 'vax') await manageVaccines(id, name);
     if (choice == 'edit') await editCow(id, name, tag);
     if (choice == 'delete') await deleteCow(id, name);
+  }
+
+  Future<void> manageVaccines(String cowId, String cowName) async {
+    final vaxCtrl = TextEditingController();
+    DateTime due = DateTime.now().add(const Duration(days: 7));
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setS) {
+        return AlertDialog(
+          title: Text('Vaccines — $cowName'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: FutureBuilder(
+              future: db.query('vaccinations', where: 'cow_id = ? AND deleted = 0', whereArgs: [cowId], orderBy: 'done ASC, due_date ASC'),
+              builder: (_, snap) {
+                final list = snap.data ?? [];
+                return SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  TextField(controller: vaxCtrl, decoration: const InputDecoration(labelText: 'Vaccine (e.g. FMD, Lumpy Skin)')),
+                  const SizedBox(height: 8),
+                  Row(children: [
+                    Text('Due: ${due.toIso8601String().substring(0, 10)}'),
+                    const Spacer(),
+                    TextButton(
+                      onPressed: () async {
+                        final d = await showDatePicker(context: ctx, initialDate: due, firstDate: DateTime.now().subtract(const Duration(days: 30)), lastDate: DateTime.now().add(const Duration(days: 730)));
+                        if (d != null) setS(() => due = d);
+                      },
+                      child: const Text('Pick date'),
+                    ),
+                  ]),
+                  ElevatedButton.icon(
+                    onPressed: () async {
+                      final name = vaxCtrl.text.trim();
+                      if (name.isEmpty) return;
+                      await db.insert('vaccinations', {'id': uuid.v4(), 'cow_id': cowId, 'vaccine': name, 'due_date': due.toIso8601String().substring(0, 10), 'done': 0, 'updated_at': nowMs(), 'synced': 0, 'deleted': 0});
+                      vaxCtrl.clear();
+                      await scheduleReminders();
+                      setS(() {});
+                    },
+                    icon: const Icon(Icons.add),
+                    label: const Text('Add vaccine'),
+                  ),
+                  const Divider(),
+                  if (list.isEmpty) const Text('No vaccines scheduled.'),
+                  for (final r in list)
+                    CheckboxListTile(
+                      value: r['done'] == 1,
+                      title: Text('${r['vaccine']}'),
+                      subtitle: Text('Due: ${r['due_date']}'),
+                      onChanged: (val) async {
+                        await db.update('vaccinations', {'done': val == true ? 1 : 0, 'updated_at': nowMs(), 'synced': 0}, where: 'id = ?', whereArgs: [r['id']]);
+                        await scheduleReminders();
+                        setS(() {});
+                      },
+                    ),
+                ]));
+              },
+            ),
+          ),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
+        );
+      }),
+    );
   }
 
   Future<void> editCow(String id, String name, String tag) async {
@@ -809,13 +897,18 @@ class _HomePageState extends State<HomePage> {
     syncNow(silent: true);
   }
 
-  DateTime? nextHeatDate(String? calvingIso) {
-    if (calvingIso == null || calvingIso.isEmpty) return null;
-    final calved = DateTime.tryParse(calvingIso);
-    if (calved == null) return null;
+  DateTime? nextHeatDate(String? calvingIso, [String? lastHeatIso]) {
     final now = DateTime.now();
     final todayDate = DateTime(now.year, now.month, now.day);
-    var heat = DateTime(calved.year, calved.month, calved.day).add(const Duration(days: 42));
+    DateTime? base;
+    int offset = 42;
+    if (lastHeatIso != null && lastHeatIso.isNotEmpty) {
+      base = DateTime.tryParse(lastHeatIso);
+      offset = 21;
+    }
+    base ??= (calvingIso != null && calvingIso.isNotEmpty) ? DateTime.tryParse(calvingIso) : null;
+    if (base == null) return null;
+    var heat = DateTime(base.year, base.month, base.day).add(Duration(days: offset));
     while (heat.isBefore(todayDate)) {
       heat = heat.add(const Duration(days: 21));
     }
@@ -883,7 +976,7 @@ class _HomePageState extends State<HomePage> {
                 Text(categoryLabel(category), style: const TextStyle(fontSize: 14, color: Colors.black54)),
                 Builder(builder: (_) {
                   if (!hasCalving(category)) return const SizedBox.shrink();
-                  final heat = nextHeatDate(c['calving_date'] as String?);
+                  final heat = nextHeatDate(c['calving_date'] as String?, c['last_heat_date'] as String?);
                   if (heat == null) return const SizedBox.shrink();
                   final now = DateTime.now();
                   final diff = heat.difference(DateTime(now.year, now.month, now.day)).inDays;
@@ -901,7 +994,7 @@ class _HomePageState extends State<HomePage> {
             IconButton(
               tooltip: 'Edit or remove',
               icon: const Icon(Icons.more_vert),
-              onPressed: () => cowMenu(id, name, tag),
+              onPressed: () => cowMenu(id, name, tag, category),
             ),
           ]),
           if (givesMilk(category)) ...[
@@ -1513,14 +1606,15 @@ Future<void> scheduleReminders() async {
     }
     final calvedCows = await db.query(
       'cows',
-      columns: ['name', 'calving_date'],
-      where: "deleted = 0 AND category = 'cow' AND calving_date IS NOT NULL AND calving_date != ''",
+      columns: ['name', 'calving_date', 'last_heat_date'],
+      where: "deleted = 0 AND category = 'cow' AND ((calving_date IS NOT NULL AND calving_date != '') OR (last_heat_date IS NOT NULL AND last_heat_date != ''))",
     );
     for (var i = 0; i < calvedCows.length; i++) {
-      final calved = DateTime.tryParse('${calvedCows[i]['calving_date']}');
-      if (calved == null) continue;
+      final lh = '${calvedCows[i]['last_heat_date'] ?? ''}';
+      final base = lh.isNotEmpty ? DateTime.tryParse(lh) : DateTime.tryParse('${calvedCows[i]['calving_date'] ?? ''}');
+      if (base == null) continue;
       final todayDate = DateTime(now.year, now.month, now.day);
-      var heat = DateTime(calved.year, calved.month, calved.day).add(const Duration(days: 42));
+      var heat = DateTime(base.year, base.month, base.day).add(Duration(days: lh.isNotEmpty ? 21 : 42));
       while (heat.isBefore(todayDate)) {
         heat = heat.add(const Duration(days: 21));
       }
@@ -1535,6 +1629,23 @@ Future<void> scheduleReminders() async {
         androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
         title: 'Dairy App — Heat Alert',
         body: '${calvedCows[i]['name']} is expected in heat today. Watch for signs!',
+      );
+    }
+    final vaxRows = await db.rawQuery(
+      "SELECT v.vaccine, v.due_date, c.name FROM vaccinations v JOIN cows c ON c.id = v.cow_id WHERE v.deleted = 0 AND v.done = 0 AND c.deleted = 0",
+    );
+    for (var i = 0; i < vaxRows.length; i++) {
+      final due = DateTime.tryParse('${vaxRows[i]['due_date']}');
+      if (due == null) continue;
+      final vaxWhen = tz.TZDateTime(tz.local, due.year, due.month, due.day, 7);
+      if (!vaxWhen.isAfter(now)) continue;
+      await notifier.zonedSchedule(
+        id: 200 + i,
+        scheduledDate: vaxWhen,
+        notificationDetails: reminderDetails,
+        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+        title: 'Dairy App — Vaccine Due',
+        body: '${vaxRows[i]['vaccine']} due today for ${vaxRows[i]['name']}.',
       );
     }
   } catch (_) {}
