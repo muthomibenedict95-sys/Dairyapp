@@ -1308,7 +1308,7 @@ class UseReportPage extends StatefulWidget {
 }
 
 class _UseReportPageState extends State<UseReportPage> {
-  static const days = 14;
+  int weekOffset = 0;
   List<Map<String, Object?>> rows = [];
 
   @override
@@ -1319,17 +1319,17 @@ class _UseReportPageState extends State<UseReportPage> {
 
   Future<void> load() async {
     final dates = [
-      for (var i = 0; i < days; i++)
+      for (var i = weekOffset * 7; i < weekOffset * 7 + 7; i++)
         DateTime.now().subtract(Duration(days: i)).toIso8601String().substring(0, 10)
     ];
     final from = dates.last;
     final produced = await db.rawQuery(
-        'SELECT date, SUM(litres) AS l FROM milk WHERE deleted = 0 AND date >= ? GROUP BY date',
-        [from]);
+        'SELECT date, SUM(litres) AS l FROM milk WHERE deleted = 0 AND date >= ? AND date <= ? GROUP BY date',
+        [from, dates.first]);
     final uses = await db.rawQuery(
         'SELECT date, kind, SUM(litres) AS l, SUM(litres * COALESCE(price_per_litre, 0)) AS money '
-        'FROM milk_use WHERE deleted = 0 AND date >= ? GROUP BY date, kind',
-        [from]);
+        'FROM milk_use WHERE deleted = 0 AND date >= ? AND date <= ? GROUP BY date, kind',
+        [from, dates.first]);
     final out = <Map<String, Object?>>[];
     for (final d in dates) {
       double prod = 0, h = 0, s = 0, sp = 0, money = 0;
@@ -1384,7 +1384,43 @@ class _UseReportPageState extends State<UseReportPage> {
           child: Padding(
             padding: const EdgeInsets.all(14),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Last $days days', style: Theme.of(context).textTheme.titleMedium),
+              Wrap(spacing: 6, children: [
+                for (var i = 0; i < 4; i++)
+                  ChoiceChip(
+                    label: Text(['This week', 'Last week', '2 wks ago', '3 wks ago'][i]),
+                    selected: weekOffset == i,
+                    onSelected: (_) { setState(() => weekOffset = i); load(); },
+                  ),
+              ]),
+              const SizedBox(height: 10),
+              SizedBox(
+                height: 135,
+                child: Builder(builder: (context) {
+                  const dn = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+                  final ord = rows.reversed.toList();
+                  final mx = ord.fold<double>(1.0, (m, x) => (x['prod'] as num).toDouble() > m ? (x['prod'] as num).toDouble() : m);
+                  return Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                    for (final x in ord)
+                      Expanded(child: Builder(builder: (context) {
+                        final v = (x['prod'] as num).toDouble();
+                        final dt = DateTime.tryParse('${x['date']}');
+                        final h = (v / mx) * 90;
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 3),
+                          child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
+                            Text(v > 0 ? v.toStringAsFixed(1) : '0', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                            const SizedBox(height: 3),
+                            Container(height: h < 4 && v > 0 ? 4 : h, decoration: BoxDecoration(color: v > 0 ? Colors.white : Colors.white38, borderRadius: const BorderRadius.vertical(top: Radius.circular(6)))),
+                            const SizedBox(height: 3),
+                            Text(dt != null ? dn[dt.weekday - 1] : '', style: const TextStyle(fontSize: 12)),
+                          ]),
+                        );
+                      })),
+                  ]);
+                }),
+              ),
+              const SizedBox(height: 10),
+              Text(['This week', 'Last week', '2 wks ago', '3 wks ago'][weekOffset], style: Theme.of(context).textTheme.titleMedium),
               const SizedBox(height: 6),
               Text('Produced ${l(sum('prod'))} L'),
               Text('Household ${l(sum('h'))} L'),
