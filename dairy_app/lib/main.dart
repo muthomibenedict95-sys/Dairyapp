@@ -1043,6 +1043,11 @@ class _HomePageState extends State<HomePage> {
             icon: const Icon(Icons.notifications),
             onPressed: remindersInfo,
           ),
+          IconButton(
+            tooltip: 'App Lesson & AI Advisor',
+            icon: const Icon(Icons.school),
+            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const GuideAiPage())),
+          ),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
@@ -1820,4 +1825,115 @@ Future<String?> claimPhoneFor(String farmerId) async {
   }
   await setSetting('owner_id', farmerId);
   return null;
+}
+
+class GuideAiPage extends StatefulWidget {
+  const GuideAiPage({super.key});
+  @override
+  State<GuideAiPage> createState() => _GuideAiPageState();
+}
+
+class _GuideAiPageState extends State<GuideAiPage> {
+  final qCtrl = TextEditingController();
+  final List msgs = [
+    {'role': 'ai', 'text': 'Ask me about your herd, milk production, heat cycles, vaccines, or dairy farming best practices.'}
+  ];
+
+  @override
+  void dispose() {
+    qCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> askAi(String q) async {
+    final text = q.trim();
+    if (text.isEmpty) return;
+    qCtrl.clear();
+    setState(() => msgs.add({'role': 'user', 'text': text}));
+    final todayStr = DateTime.now().toIso8601String().substring(0, 10);
+    final herd = await db.rawQuery("SELECT category, COUNT(*) AS n FROM cows WHERE deleted = 0 GROUP BY category");
+    final milkToday = await db.rawQuery("SELECT COALESCE(SUM(litres), 0) AS t FROM milk WHERE deleted = 0 AND date = ?", [todayStr]);
+    final vaxDue = await db.rawQuery("SELECT v.vaccine, v.due_date, c.name FROM vaccinations v JOIN cows c ON c.id = v.cow_id WHERE v.deleted = 0 AND v.done = 0 AND c.deleted = 0 ORDER BY v.due_date ASC LIMIT 3");
+    final cowsHeat = await db.query('cows', columns: ['name', 'calving_date', 'last_heat_date'], where: "deleted = 0 AND category = 'cow'");
+    final low = text.toLowerCase();
+    String reply;
+    if (low.contains('heat') || low.contains('breed') || low.contains('calv')) {
+      final notes = <String>[];
+      for (final c in cowsHeat) {
+        final lh = '${c['last_heat_date'] ?? ''}';
+        final base = lh.isNotEmpty ? DateTime.tryParse(lh) : DateTime.tryParse('${c['calving_date'] ?? ''}');
+        if (base == null) continue;
+        var h = DateTime(base.year, base.month, base.day).add(Duration(days: lh.isNotEmpty ? 21 : 42));
+        final td = DateTime.now();
+        while (h.isBefore(DateTime(td.year, td.month, td.day))) { h = h.add(const Duration(days: 21)); }
+        notes.add('${c['name']}: next expected heat ${h.toIso8601String().substring(0, 10)}');
+      }
+      reply = notes.isEmpty
+          ? 'No calving or heat dates recorded yet. Tap the menu icon on any cow to record heat or set calving date.'
+          : 'Heat cycle forecast (21-day cycle):\n• ${notes.join('\n• ')}\nTip: Inseminate 12–18 hours after standing heat starts.';
+    } else if (low.contains('vax') || low.contains('vaccin') || low.contains('health') || low.contains('sick')) {
+      reply = vaxDue.isEmpty
+          ? 'No pending vaccines scheduled. Tap the menu icon on any animal -> Vaccinations to add FMD, Lumpy Skin, or Anthrax reminders.'
+          : 'Upcoming vaccines:\n• ${vaxDue.map((v) => '${v['name']}: ${v['vaccine']} (due ${v['due_date']})').join('\n• ')}\nReminders fire at 07:00 on the due date.';
+    } else if (low.contains('milk') || low.contains('feed') || low.contains('yield') || low.contains('report')) {
+      final tL = (milkToday.first['t'] as num).toDouble();
+      reply = 'Today\'s recorded milk: ${tL.toStringAsFixed(1)} L.\nTips for steady yield:\n• Milk at consistent times (06:00, 12:00, 18:00).\n• Provide clean water ad-libitum (4–5 L water per 1 L milk).\n• Check the Reports chart if any cow drops >20% below her 7-day average.';
+    } else {
+      final hStr = herd.isEmpty ? '0 animals' : herd.map((r) => '${r['n']} ${r['category']}(s)').join(', ');
+      final tL = (milkToday.first['t'] as num).toDouble();
+      reply = 'Farm Snapshot: $hStr | Today\'s milk: ${tL.toStringAsFixed(1)} L | Pending vaccines: ${vaxDue.length}.\nAsk me about: "next heat dates", "vaccine schedule", or "improve milk yield".';
+    }
+    if (mounted) setState(() => msgs.add({'role': 'ai', 'text': reply}));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const lessons = [
+      ['1. Add Your Herd', 'Tap + Add Cow to register a Cow, Heifer, Bull, or Calf. Only Cows track milk and calving/heat cycles.'],
+      ['2. Record Daily Milk', 'Tap Morning (06:00+), Midday (10:00+), or Evening (15:00+) on a cow card. Missed sessions show in red and can be caught up up to 2 days back.'],
+      ['3. Track Where Milk Goes', 'Tap "Where did the milk go?" to split today\'s milk into Household, Sold (with price/L), or Spoiled.'],
+      ['4. Heat Cycles & Vaccines', 'Tap the 3-dot menu on any animal to record an observed heat (updates the 21-day alert) or schedule vaccines (07:00 alert on due date).'],
+      ['5. Weekly Milk Reports', 'Tap the bar-chart icon on the home screen to view daily totals and switch across previous weeks.'],
+    ];
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('App Lesson & AI Advisor'),
+          bottom: const TabBar(tabs: [Tab(text: 'App Lesson'), Tab(text: 'AI Advisor')]),
+        ),
+        body: TabBarView(children: [
+          ListView(padding: const EdgeInsets.all(12), children: [
+            for (final l in lessons)
+              Card(child: ListTile(leading: const Icon(Icons.check_circle, color: Colors.green), title: Text(l[0], style: const TextStyle(fontWeight: FontWeight.bold)), subtitle: Text(l[1]))),
+          ]),
+          Column(children: [
+            Wrap(spacing: 6, children: [
+              for (final q in ['Farm snapshot', 'Next heat dates', 'Vaccine schedule', 'Improve milk yield'])
+                ActionChip(label: Text(q), onPressed: () => askAi(q)),
+            ]),
+            Expanded(child: ListView(padding: const EdgeInsets.all(12), children: [
+              for (final m in msgs)
+                Align(
+                  alignment: m['role'] == 'user' ? Alignment.centerRight : Alignment.centerLeft,
+                  child: Container(
+                    margin: const EdgeInsets.symmetric(vertical: 4),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(color: m['role'] == 'user' ? Colors.green.shade100 : Colors.grey.shade200, borderRadius: BorderRadius.circular(10)),
+                    child: Text('${m['text']}'),
+                  ),
+                ),
+            ])),
+            Padding(
+              padding: const EdgeInsets.all(8),
+              child: Row(children: [
+                Expanded(child: TextField(controller: qCtrl, decoration: const InputDecoration(hintText: 'Ask about your cows, milk, heat, vaccines...'))),
+                IconButton(icon: const Icon(Icons.send), onPressed: () => askAi(qCtrl.text)),
+              ]),
+            ),
+          ]),
+        ]),
+      ),
+    );
+  }
 }
