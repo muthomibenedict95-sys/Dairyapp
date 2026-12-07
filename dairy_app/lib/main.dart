@@ -1835,39 +1835,33 @@ class GuideAiPage extends StatefulWidget {
 
 class _GuideAiPageState extends State<GuideAiPage> {
   final qCtrl = TextEditingController();
+  final List msgs = [
+    {'role': 'ai', 'text': 'Ask me about your herd, milk production, heat cycles, vaccines, or dairy farming best practices.'}
+  ];
   bool aiBusy = false;
 
-  Future<String> getOllamaUrl() async {
-    final rows = await db.query('settings', where: 'key = ?', whereArgs: ['ollama_url']);
-    return rows.isNotEmpty ? '${rows.first['value']}' : 'http://127.0.0.1:11434';
+  Future<String> getGeminiKey() async {
+    final rows = await db.query('settings', where: 'key = ?', whereArgs: ['gemini_key']);
+    return rows.isNotEmpty ? '${rows.first['value']}'.trim() : '';
   }
 
-  Future<void> editOllamaUrl() async {
-    final c = TextEditingController(text: await getOllamaUrl());
+  Future<void> editGeminiKey() async {
+    final c = TextEditingController(text: await getGeminiKey());
     if (!mounted) return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Ollama Server URL'),
-        content: TextField(controller: c, decoration: const InputDecoration(hintText: 'http://192.168.1.100:11434')),
+        title: const Text('Gemini API Key'),
+        content: TextField(controller: c, obscureText: true, decoration: const InputDecoration(hintText: 'AIza...')),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
         ],
       ),
     );
-    if (ok == true && c.text.trim().isNotEmpty) {
-      await db.insert('settings', {'key': 'ollama_url', 'value': c.text.trim()}, conflictAlgorithm: ConflictAlgorithm.replace);
+    if (ok == true) {
+      await db.insert('settings', {'key': 'gemini_key', 'value': c.text.trim()}, conflictAlgorithm: ConflictAlgorithm.replace);
     }
-  }
-  final List msgs = [
-    {'role': 'ai', 'text': 'Ask me about your herd, milk production, heat cycles, vaccines, or dairy farming best practices.'}
-  ];
-
-  @override
-  void dispose() {
-    qCtrl.dispose();
-    super.dispose();
   }
 
   Future<void> askAi(String q) async {
@@ -1908,28 +1902,28 @@ class _GuideAiPageState extends State<GuideAiPage> {
       final tL = (milkToday.first['t'] as num).toDouble();
       reply = 'Farm Snapshot: $hStr | Today\'s milk: ${tL.toStringAsFixed(1)} L | Pending vaccines: ${vaxDue.length}.\nAsk me about: "next heat dates", "vaccine schedule", or "improve milk yield".';
     }
-    setState(() => aiBusy = true);
-    try {
-      final url = await getOllamaUrl();
-      final hStr = herd.isEmpty ? '0 animals' : herd.map((x) => '${x['n']} ${x['category']}(s)').join(', ');
-      final tL = (milkToday.first['t'] as num).toDouble();
-      final vStr = vaxDue.isEmpty ? 'none' : vaxDue.map((v) => '${v['name']}: ${v['vaccine']} due ${v['due_date']}').join('; ');
-      final ctx = 'Farm data: Herd=$hStr | Today milk=${tL.toStringAsFixed(1)}L | Pending vaccines=$vStr.';
-      final res = await http.post(
-        Uri.parse('$url/api/generate'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'model': 'qwen2.5-coder:3b',
-          'prompt': 'You are a concise dairy farming & Dairy App assistant. Answer using this farm context only if relevant. $ctx Question: $text',
-          'stream': false,
-        }),
-      ).timeout(const Duration(seconds: 30));
-      if (res.statusCode == 200) {
-        final data = jsonDecode(res.body);
-        final out = '${data['response'] ?? ''}'.trim();
-        if (out.isNotEmpty) reply = out;
-      }
-    } catch (_) {}
+    final key = await getGeminiKey();
+    if (key.isNotEmpty) {
+      setState(() => aiBusy = true);
+      try {
+        final hStr = herd.isEmpty ? '0 animals' : herd.map((x) => '${x['n']} ${x['category']}(s)').join(', ');
+        final tL = (milkToday.first['t'] as num).toDouble();
+        final vStr = vaxDue.isEmpty ? 'none' : vaxDue.map((v) => '${v['name']}: ${v['vaccine']} due ${v['due_date']}').join('; ');
+        final ctx = 'Farm data: Herd=$hStr | Today milk=${tL.toStringAsFixed(1)}L | Pending vaccines=$vStr.';
+        final res = await http.post(
+          Uri.parse('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent'),
+          headers: {'Content-Type': 'application/json', 'x-goog-api-key': key},
+          body: jsonEncode({
+            'contents': [{'parts': [{'text': 'You are a concise dairy farming & Dairy App assistant. Use this farm context only if relevant: $ctx\nQuestion: $text'}]}]
+          }),
+        ).timeout(const Duration(seconds: 15));
+        if (res.statusCode == 200) {
+          final data = jsonDecode(res.body);
+          final out = '${data['candidates'][0]['content']['parts'][0]['text'] ?? ''}'.trim();
+          if (out.isNotEmpty) reply = out;
+        }
+      } catch (_) {}
+    }
     if (mounted) setState(() { aiBusy = false; msgs.add({'role': 'ai', 'text': reply}); });
   }
 
@@ -1947,7 +1941,7 @@ class _GuideAiPageState extends State<GuideAiPage> {
       child: Scaffold(
         appBar: AppBar(
           title: const Text('App Lesson & AI Advisor'),
-          actions: [IconButton(tooltip: 'Ollama URL', icon: const Icon(Icons.settings), onPressed: editOllamaUrl)],
+          actions: [IconButton(tooltip: 'Gemini API Key', icon: const Icon(Icons.key), onPressed: editGeminiKey)],
           bottom: const TabBar(tabs: [Tab(text: 'App Lesson'), Tab(text: 'AI Advisor')]),
         ),
         body: TabBarView(children: [
