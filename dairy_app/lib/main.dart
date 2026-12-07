@@ -1923,7 +1923,7 @@ class _GuideAiPageState extends State<GuideAiPage> {
           'prompt': 'You are a concise dairy farming & Dairy App assistant. Answer using this farm context only if relevant. $ctx Question: $text',
           'stream': false,
         }),
-      ).timeout(const Duration(seconds: 6));
+      ).timeout(const Duration(seconds: 30));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
         final out = '${data['response'] ?? ''}'.trim();
