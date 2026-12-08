@@ -1910,11 +1910,23 @@ class _GuideAiPageState extends State<GuideAiPage> {
         final tL = (milkToday.first['t'] as num).toDouble();
         final vStr = vaxDue.isEmpty ? 'none' : vaxDue.map((v) => '${v['name']}: ${v['vaccine']} due ${v['due_date']}').join('; ');
         final ctx = 'Farm data: Herd=$hStr | Today milk=${tL.toStringAsFixed(1)}L | Pending vaccines=$vStr.';
+        var modelId = 'openai/gpt-oss-20b';
+        final mRes = await http.get(
+          Uri.parse('https://api.groq.com/openai/v1/models'),
+          headers: {'Authorization': 'Bearer $key'},
+        ).timeout(const Duration(seconds: 8));
+        if (mRes.statusCode == 200) {
+          final list = (jsonDecode(mRes.body)['data'] as List?) ?? [];
+          for (final m in list) {
+            final id = '${m['id'] ?? ''}';
+            if (id.isNotEmpty && !id.contains('whisper') && !id.contains('guard')) { modelId = id; break; }
+          }
+        }
         final res = await http.post(
           Uri.parse('https://api.groq.com/openai/v1/chat/completions'),
           headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer $key'},
           body: jsonEncode({
-            'model': 'llama-3.1-8b-instant',
+            'model': modelId,
             'messages': [
               {'role': 'system', 'content': 'You are a concise dairy farming & Dairy App assistant. Use this farm context only if relevant: $ctx'},
               {'role': 'user', 'content': text},
@@ -1925,8 +1937,8 @@ class _GuideAiPageState extends State<GuideAiPage> {
           final data = jsonDecode(res.body);
           final out = '${data['choices'][0]['message']['content'] ?? ''}'.trim();
           if (out.isNotEmpty) reply = out;
-        }
-      } catch (_) {}
+        } else { reply = '$reply\n[Groq ${res.statusCode}: ${res.body}]'; }
+      } catch (e) { reply = '$reply\n[Groq err: ${e.runtimeType}]'; }
     }
     if (mounted) setState(() { aiBusy = false; msgs.add({'role': 'ai', 'text': reply}); });
   }
