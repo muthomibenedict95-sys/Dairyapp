@@ -1840,19 +1840,19 @@ class _GuideAiPageState extends State<GuideAiPage> {
   ];
   bool aiBusy = false;
 
-  Future<String> getGeminiKey() async {
-    final rows = await db.query('settings', where: 'key = ?', whereArgs: ['gemini_key']);
+  Future<String> getGroqKey() async {
+    final rows = await db.query('settings', where: 'key = ?', whereArgs: ['groq_key']);
     return rows.isNotEmpty ? '${rows.first['value']}'.trim() : '';
   }
 
-  Future<void> editGeminiKey() async {
-    final c = TextEditingController(text: await getGeminiKey());
+  Future<void> editGroqKey() async {
+    final c = TextEditingController(text: await getGroqKey());
     if (!mounted) return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Gemini API Key'),
-        content: TextField(controller: c, obscureText: true, decoration: const InputDecoration(hintText: 'AIza...')),
+        title: const Text('Groq AI API Key'),
+        content: TextField(controller: c, obscureText: true, decoration: const InputDecoration(hintText: 'gsk_...')),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
@@ -1860,7 +1860,7 @@ class _GuideAiPageState extends State<GuideAiPage> {
       ),
     );
     if (ok == true) {
-      await db.insert('settings', {'key': 'gemini_key', 'value': c.text.trim()}, conflictAlgorithm: ConflictAlgorithm.replace);
+      await db.insert('settings', {'key': 'groq_key', 'value': c.text.trim()}, conflictAlgorithm: ConflictAlgorithm.replace);
     }
   }
 
@@ -1902,7 +1902,7 @@ class _GuideAiPageState extends State<GuideAiPage> {
       final tL = (milkToday.first['t'] as num).toDouble();
       reply = 'Farm Snapshot: $hStr | Today\'s milk: ${tL.toStringAsFixed(1)} L | Pending vaccines: ${vaxDue.length}.\nAsk me about: "next heat dates", "vaccine schedule", or "improve milk yield".';
     }
-    final key = await getGeminiKey();
+    final key = await getGroqKey();
     if (key.isNotEmpty) {
       setState(() => aiBusy = true);
       try {
@@ -1911,15 +1911,19 @@ class _GuideAiPageState extends State<GuideAiPage> {
         final vStr = vaxDue.isEmpty ? 'none' : vaxDue.map((v) => '${v['name']}: ${v['vaccine']} due ${v['due_date']}').join('; ');
         final ctx = 'Farm data: Herd=$hStr | Today milk=${tL.toStringAsFixed(1)}L | Pending vaccines=$vStr.';
         final res = await http.post(
-          Uri.parse('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent'),
-          headers: {'Content-Type': 'application/json', 'x-goog-api-key': key},
+          Uri.parse('https://api.groq.com/openai/v1/chat/completions'),
+          headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer $key'},
           body: jsonEncode({
-            'contents': [{'parts': [{'text': 'You are a concise dairy farming & Dairy App assistant. Use this farm context only if relevant: $ctx\nQuestion: $text'}]}]
+            'model': 'llama-3.1-8b-instant',
+            'messages': [
+              {'role': 'system', 'content': 'You are a concise dairy farming & Dairy App assistant. Use this farm context only if relevant: $ctx'},
+              {'role': 'user', 'content': text},
+            ],
           }),
-        ).timeout(const Duration(seconds: 15));
+        ).timeout(const Duration(seconds: 12));
         if (res.statusCode == 200) {
           final data = jsonDecode(res.body);
-          final out = '${data['candidates'][0]['content']['parts'][0]['text'] ?? ''}'.trim();
+          final out = '${data['choices'][0]['message']['content'] ?? ''}'.trim();
           if (out.isNotEmpty) reply = out;
         }
       } catch (_) {}
@@ -1941,7 +1945,7 @@ class _GuideAiPageState extends State<GuideAiPage> {
       child: Scaffold(
         appBar: AppBar(
           title: const Text('App Lesson & AI Advisor'),
-          actions: [IconButton(tooltip: 'Gemini API Key', icon: const Icon(Icons.key), onPressed: editGeminiKey)],
+          actions: [IconButton(tooltip: 'Groq API Key', icon: const Icon(Icons.key), onPressed: editGroqKey)],
           bottom: const TabBar(tabs: [Tab(text: 'App Lesson'), Tab(text: 'AI Advisor')]),
         ),
         body: TabBarView(children: [
